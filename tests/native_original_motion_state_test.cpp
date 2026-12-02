@@ -4,9 +4,11 @@
 // 1. 主总线及其辅助子树能正确路由，私有总线和异常循环/过深结构不会被接管。
 // 2. 私有震动后端可用时，两个已确认重复的拉弓播放动作均被拦截，计数分别记录。
 // 3. 后端不可用或关闭时回退原版；其他动作、停止请求和私有轨道仍保留参数及返回值。
-// 本测试不需要游戏资源或连接手柄，验证范围是路由与转发逻辑，不包含实际混音或手感。
+// 4. 私有蓄满事件只合并同一输出会话内的重叠播放，失败可重试。
+// 本测试使用模拟总线和事件，不需要游戏资源或连接手柄。
 
 #include "../genshin/native_original_motion_state.h"
+#include "../genshin/native_bow_motion.h"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -31,7 +33,30 @@ struct Action {
     void *get(){return bytes.data();}
 };
 
+static void CheckBowChargeReplay(){
+    NativeMotion::BowChargeReplay replay;
+    double time=10;
+    auto clock=[&](){return time;};
+    unsigned posts=0;
+    auto post=[&](){++posts;return true;};
+
+    assert(!replay.submit(0,clock,post)&&posts==0);
+    assert(!replay.submit(1,clock,[](){return false;}));
+    assert(replay.submit(1,clock,post)&&posts==1);
+    time+=.00004; // The second emitter was observed tens of microseconds later.
+    assert(!replay.submit(1,clock,post)&&posts==1);
+    time+=.020;
+    assert(!replay.submit(1,clock,post)&&posts==1);
+    time+=.006;
+    assert(replay.submit(1,clock,post)&&posts==2);
+    assert(!replay.submit(2,clock,post)&&posts==2);
+    assert(replay.submit(3,clock,post)&&posts==3);
+    assert(replay.duplicates()==2);
+}
+
 int main(){
+    CheckBowChargeReplay();
+
     Bus root{NativeMotion::OriginalCapabilities::rootBus,nullptr};
     Bus aux{0x19d4ed25,&root},child{0x178ec0e9,&aux};
     // Actual output lookup supplies only the master bus, even when the voice
@@ -87,5 +112,5 @@ int main(){
     assert(relay.execute(bow.get(),&pending)==37&&relay.suppressed==2);
     assert(relay.execute(alternateBow.get(),&pending)==37&&relay.suppressed==2);
     assert(relay.suppressedPrimary==1&&relay.suppressedAlternate==1);
-    puts("Original motion: root-only mixer lookup retains flight/plunge; both duplicate bow entries suppressed only with replacement; ordinary/private/start/stop, unverified entries and disabled fallback preserved.");
+    puts("Original motion: flight/plunge routing, native bow suppression and private charge deduplication passed.");
 }

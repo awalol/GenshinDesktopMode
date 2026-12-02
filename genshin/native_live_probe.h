@@ -8,12 +8,14 @@
 #include "live_event_map.h"
 #include "native_code_patch.h"
 #include "native_original_motion.h"
+#include "native_bow_motion.h"
 
 namespace NativeLive {
 using Dispatch=NativeMotion::ImmediateDispatcher<>;
 static NativeMotion::SDKRelay relay;
 static NativeMotion::EngineRelay engineRelay;
 static NativeMotion::Signal signal;
+static NativeMotion::BowChargeReplay bowChargeReplay;
 static void *loader;static uint32_t package;
 static unsigned phase=0;static CFAbsoluteTime began=0;
 static constexpr uint32_t bank=0xfd4d0001;
@@ -84,7 +86,10 @@ static void Observe(uint32_t event,uint64_t owner,uint32_t playing,uint32_t type
         ++mappedSeen;if(!playing)++mappedOriginalFailed;if(!allowed.load())++mappedWhileDisabled;
         auto &s=eventStats[lo];++s.seen;if(!playing)++s.originalZero;if(!allowed.load())++s.disabled;
     }
-    if(dispatcher.submit(event,owner,playing,type,value))++submitted;
+    const auto submit=[&](){return dispatcher.submit(event,owner,playing,type,value);};
+    const bool accepted=event==NativeMotion::BowChargeReplay::event
+        ?bowChargeReplay.submit(dispatcher.generation(),CACurrentMediaTime,submit):submit();
+    if(accepted)++submitted;
 }
 static void ObserveStop(uint32_t id,int transition,int curve){
     if(dispatcher.stopOriginal(id,transition,curve))++stopObserved;
@@ -124,6 +129,12 @@ static void Status(){
     W(@"native_live status phase=%u game_calls=%llu submitted=%llu native_posts=%llu failed=%llu stop_seen=%llu ended=%llu active=%zu drops=%llu pcm_frames=%llu pcm_rejected=%llu output_allowed=%d physical_feedback_verified=0 original_failed=%llu external_calls=%llu mapped_seen=%llu mapped_original_failed=%llu mapped_disabled=%llu",
       phase,engineRelay.calls.load(),submitted.load(),posted.load(),failed.load(),stopObserved.load(),endCallbacks.load(),
       dispatcher.active(),dispatcher.dropped(),pcmFrames.load(),pcmRejected.load(),allowed.load(),engineRelay.failed.load(),engineRelay.externalCalls.load(),mappedSeen.load(),mappedOriginalFailed.load(),mappedWhileDisabled.load());
+    static uint64_t reportedBowDuplicates=0;
+    uint64_t bowDuplicates=bowChargeReplay.duplicates();
+    if(bowDuplicates!=reportedBowDuplicates){
+        reportedBowDuplicates=bowDuplicates;
+        W(@"native_live bow_charge_duplicate_posts=%llu",bowDuplicates);
+    }
     // Bounded diagnostics on the control timer. Native event and audio threads
     // only increment counters; they never allocate or write per-event logs.
     static uint64_t last[EventCount][5]{};static size_t cursor=0;unsigned lines=0;
